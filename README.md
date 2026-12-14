@@ -55,17 +55,10 @@ other tools.
 rustbunny needs one privilege, `CAP_NET_RAW`, for its raw sockets. Run it as root, or
 give the binary the capability once and run it as any user.
 
-All three ways start from a clone:
-
-```bash
-git clone git@github.com:whirlylabs/rustbunny.git && cd rustbunny
-```
-
 ### Docker
 
 ```bash
-docker build --tag rustbunny .
-docker run --rm --network host rustbunny 192.0.2.0/24 -p -
+docker run --rm --network host ghcr.io/whirlylabs/rustbunny 192.0.2.0/24 -p -
 ```
 
 `--network host` lets rustbunny see the host's interfaces and routes, VPNs included. The
@@ -74,19 +67,31 @@ default, so no further options are needed.
 
 ### Static binary
 
-The same Dockerfile writes a statically linked binary that runs on any Linux:
+Each release comes with a statically linked binary that runs on any Linux:
 
 ```bash
-docker build --target binary --output dist .
-sudo install dist/rustbunny /usr/local/bin/
+curl -fLO https://github.com/whirlylabs/rustbunny/releases/latest/download/rustbunny-x86_64-linux
+curl -fLO https://github.com/whirlylabs/rustbunny/releases/latest/download/SHA256SUMS
+sha256sum -c SHA256SUMS
+sudo install rustbunny-x86_64-linux /usr/local/bin/rustbunny
 sudo setcap cap_net_raw+ep /usr/local/bin/rustbunny
 ```
 
 ### With Rust
 
 ```bash
-cargo install --locked --path .
+cargo install --locked --git https://github.com/whirlylabs/rustbunny
 sudo setcap cap_net_raw+ep ~/.cargo/bin/rustbunny
+```
+
+### From source
+
+The Dockerfile builds the image or the static binary from a clone:
+
+```bash
+git clone https://github.com/whirlylabs/rustbunny.git && cd rustbunny
+docker build --tag rustbunny .
+docker build --target binary --output dist .
 ```
 
 ## Development
