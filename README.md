@@ -2,7 +2,8 @@
 
 <p align="center"><img src="docs/logo.jpg" alt="rustbunny" width="200"></p>
 
-rustbunny is a TCP SYN port scanner for IPv4 networks and the successor to PortBunny. It
+rustbunny is a TCP SYN port scanner for IPv4 networks and the successor to
+[PortBunny](https://www.youtube.com/watch?v=fDlemORJHC0). It
 discovers the live hosts in the given address ranges and scans their ports in parallel.
 
 Widely used port scanners base their congestion control on the answers to their probes. They
@@ -25,8 +26,10 @@ are sent again as well.
 
 The idea of triggers comes from PortBunny by Fabian Yamaguchi and Felix Lindner (Recurity
 Labs), presented at the 24th Chaos Communication Congress in 2007
-([slides](https://www.recurity-labs.com/research/24c3PortBunnySlides.pdf)) and at DEF CON 16
-in 2008 ([slides](https://media.defcon.org/DEF%20CON%2016/DEF%20CON%2016%20presentations/DEF%20CON%2016%20-%20yamaguchi-fx.pdf)).
+([video](https://media.ccc.de/v/24c3-2131-en-port_scanning_improved),
+[slides](https://www.recurity-labs.com/research/24c3PortBunnySlides.pdf)) and at DEF CON 16
+in 2008 ([video](https://www.youtube.com/watch?v=fDlemORJHC0),
+[slides](https://media.defcon.org/DEF%20CON%2016/DEF%20CON%2016%20presentations/DEF%20CON%2016%20-%20yamaguchi-fx.pdf)).
 
 Linux only.
 
