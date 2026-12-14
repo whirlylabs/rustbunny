@@ -58,7 +58,7 @@ give the binary the capability once and run it as any user.
 ### Docker
 
 ```bash
-docker run --rm --network host ghcr.io/whirlylabs/rustbunny 192.0.2.0/24 -p -
+docker run --rm --network host ghcr.io/whirlylabs/rustbunny
 ```
 
 `--network host` lets rustbunny see the host's interfaces and routes, VPNs included. The
