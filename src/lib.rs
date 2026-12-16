@@ -4,6 +4,7 @@
 pub mod cli;
 pub mod discover;
 pub mod network;
+pub mod output;
 pub mod packet;
 pub mod probe;
 pub mod random;

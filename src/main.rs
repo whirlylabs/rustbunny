@@ -6,10 +6,11 @@
 //! host on the same path. Each open port is printed when its first SYN-ACK arrives. With
 //! --probe, rustbunny only lists the live hosts and what showed each one alive. Findings go
 //! to standard output, one per line with the host first; everything else goes to standard
-//! error.
+//! error. Targets come from the command line, from a file, or from standard input.
 
 use rustbunny::cli;
 use rustbunny::discover::{self, arp, ip, Found, IpTarget, Plan, Timing};
+use rustbunny::output;
 use rustbunny::probe::matcher::{Purpose, Reply};
 use rustbunny::probe::prober::{Prober, Received};
 use rustbunny::scan::ports;
@@ -17,11 +18,14 @@ use rustbunny::scan::rate_limit::RateLimit;
 use rustbunny::scan::scheduler::{self, Event, Outgoing, Packet, Scheduler, Target};
 use rustbunny::scan::selection::{self, Selection};
 use rustbunny::system::route::Router;
-use rustbunny::targets::spec;
+use rustbunny::targets::{list, spec};
 use clap::error::ErrorKind;
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{self, IsTerminal};
 use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -31,11 +35,15 @@ const BANNER: &str = include_str!("banner.txt");
 
 /// Port Scanner (TCP)
 #[derive(Parser)]
-#[command(version, before_help = BANNER, arg_required_else_help = true)]
+#[command(version, before_help = BANNER)]
 struct Arguments {
     /// Addresses or networks in CIDR notation, e.g. 198.51.100.5 or 198.51.100.0/24.
-    #[arg(required = true)]
+    /// Without them and without --list, they are read from standard input, one per line.
     targets: Vec<String>,
+
+    /// A file of targets, one per line.
+    #[arg(short = 'l', long = "list", value_name = "FILE")]
+    list: Option<PathBuf>,
 
     /// Ports: "22,80,8000-8100", or "-" for all.
     #[arg(short, long, default_value = "1-1024", allow_hyphen_values = true)]
@@ -53,14 +61,39 @@ struct Arguments {
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     max_rate: Option<u32>,
 
+    /// Write each open port as a line of JSON, as naabu's -json does.
+    #[arg(short = 'j', long = "json")]
+    json: bool,
+
     /// Do not print the banner at the start.
     #[arg(long = "no-banner")]
     no_banner: bool,
 }
 
+impl Arguments {
+    fn output_format(&self) -> output::Format {
+        if self.json {
+            output::Format::JsonLines
+        } else {
+            output::Format::HostPort
+        }
+    }
+}
+
+/// The exit code after showing the help for missing targets, as clap uses for usage errors.
+const USAGE_ERROR: u8 = 2;
+
 fn main() -> ExitCode {
     let arguments = parse_arguments();
-    cli::finish("rustbunny", run(&arguments))
+    let targets = match gather_targets(&arguments) {
+        Ok(targets) => targets,
+        Err(problem) => return cli::finish("rustbunny", Err(problem)),
+    };
+    if targets.is_empty() {
+        show_help();
+        return ExitCode::from(USAGE_ERROR);
+    }
+    cli::finish("rustbunny", run(&arguments, &targets))
 }
 
 /// The command line's arguments. The help, and any error, ends the program; the help comes
@@ -77,12 +110,47 @@ fn parse_arguments() -> Arguments {
     })
 }
 
-fn run(arguments: &Arguments) -> Result<(), String> {
+/// The targets on the command line and in the list. Without either, those on standard
+/// input, unless it is a terminal: then nobody is about to type targets into it.
+fn gather_targets(arguments: &Arguments) -> Result<Vec<String>, String> {
+    let mut targets = arguments.targets.clone();
+    if let Some(path) = &arguments.list {
+        targets.extend(read_list(path)?);
+    }
+    let given = !arguments.targets.is_empty() || arguments.list.is_some();
+    if !given && !io::stdin().is_terminal() {
+        targets.extend(read_standard_input()?);
+    }
+    Ok(targets)
+}
+
+fn read_list(path: &Path) -> Result<Vec<String>, String> {
+    let text = fs::read_to_string(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    Ok(list::parse(&text))
+}
+
+fn read_standard_input() -> Result<Vec<String>, String> {
+    let text = io::read_to_string(io::stdin()).map_err(|error| format!("cannot read standard input: {error}"))?;
+    Ok(list::parse(&text))
+}
+
+/// The help on standard error, after a blank line, as for a command line without arguments.
+fn show_help() {
+    let help = Arguments::command().render_help();
+    eprintln!();
+    if io::stderr().is_terminal() {
+        eprint!("{}", help.ansi());
+    } else {
+        eprint!("{help}");
+    }
+}
+
+fn run(arguments: &Arguments, targets: &[String]) -> Result<(), String> {
     if !arguments.no_banner {
         eprintln!("\n{BANNER}");
     }
     let ports = ports::parse(&arguments.ports)?;
-    let addresses = parse_targets(&arguments.targets)?;
+    let addresses = parse_targets(targets)?;
     let started = Instant::now();
     let plan = plan(&addresses)?;
     let mut rate = discover::RATE;
@@ -108,7 +176,7 @@ fn run(arguments: &Arguments) -> Result<(), String> {
     print_first_triggers(&selection.targets, &ip_found);
     report_selection(&plan, &selection);
     let sources = ip_targets.iter().map(|target| (target.address, target.source)).collect();
-    let tally = scan(selection.targets, sources, ports, arguments.max_rate)?;
+    let tally = scan(selection.targets, sources, ports, arguments.max_rate, arguments.output_format())?;
     let mut line = format!(
         "{} hosts scanned in {:.2} s, {} open ports",
         tally.scanned,
@@ -214,6 +282,7 @@ fn scan(
     sources: BTreeMap<Ipv4Addr, Ipv4Addr>,
     ports: Vec<u16>,
     max_rate: Option<u32>,
+    format: output::Format,
 ) -> Result<Tally, String> {
     let (sender, answers) = mpsc::channel();
     let deliver = move |received: Received| sender.send(received).is_ok();
@@ -235,10 +304,10 @@ fn scan(
         for packet in packets {
             send(&prober, packet);
         }
-        report_events(scheduler.take_events(), &mut tally);
+        report_events(scheduler.take_events(), format, &mut tally);
         let wait = time_to_wait(&scheduler, limit.as_mut());
         take_answers(&mut scheduler, &answers, wait)?;
-        report_events(scheduler.take_events(), &mut tally);
+        report_events(scheduler.take_events(), format, &mut tally);
     }
     Ok(tally)
 }
@@ -296,14 +365,14 @@ fn take(scheduler: &mut Scheduler, received: Received) {
     }
 }
 
-/// An open port goes to standard output as soon as its first SYN-ACK arrives, one
-/// "HOST PORT" per line.
-fn report_events(events: Vec<Event>, tally: &mut Tally) {
+/// Each open port goes to standard output as one line in the chosen format as soon as its
+/// first SYN-ACK arrives.
+fn report_events(events: Vec<Event>, format: output::Format, tally: &mut Tally) {
     for event in events {
         match event {
             Event::Open { host, port } => {
                 tally.open_ports += 1;
-                println!("{host} {port}");
+                println!("{}", output::open_port(format, host, port));
             }
             Event::Finished { .. } => {
                 tally.scanned += 1;
