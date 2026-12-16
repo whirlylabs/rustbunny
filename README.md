@@ -39,8 +39,11 @@ Linux only.
 rustbunny 192.0.2.0/24                   # live hosts, then ports 1-1024 on each
 rustbunny 192.0.2.0/24 -p -              # all 65535 ports
 rustbunny 192.0.2.7 -p 22,80,8000-8100   # chosen ports
+rustbunny www.example.com -p 80,443      # a host name
 rustbunny 192.0.2.0/24 --probe           # only find the live hosts
 ```
+
+A target is an IPv4 address, a network in CIDR notation from /16 to /32, or a host name.
 
 Options:
 
@@ -74,7 +77,11 @@ docker run --rm --network host ghcr.io/whirlylabs/rustbunny
 
 `--network host` lets rustbunny see the host's interfaces and routes, VPNs included. The
 image holds nothing but the binary. Docker grants `CAP_NET_RAW` to a container's root by
-default, so no further options are needed.
+default, so no further options are needed. To pass targets on standard input, add `-i`:
+
+```bash
+cat targets.txt | docker run --rm -i --network host ghcr.io/whirlylabs/rustbunny
+```
 
 ### Static binary
 

@@ -18,7 +18,8 @@ use rustbunny::scan::rate_limit::RateLimit;
 use rustbunny::scan::scheduler::{self, Event, Outgoing, Packet, Scheduler, Target};
 use rustbunny::scan::selection::{self, Selection};
 use rustbunny::system::route::Router;
-use rustbunny::targets::{list, spec};
+use rustbunny::targets::spec::{self, Spec};
+use rustbunny::targets::{list, resolve, Targets};
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,8 +38,9 @@ const BANNER: &str = include_str!("banner.txt");
 #[derive(Parser)]
 #[command(version, before_help = BANNER)]
 struct Arguments {
-    /// Addresses or networks in CIDR notation, e.g. 198.51.100.5 or 198.51.100.0/24.
-    /// Without them and without --list, they are read from standard input, one per line.
+    /// Addresses, networks in CIDR notation or host names, e.g. 198.51.100.5,
+    /// 198.51.100.0/24 or www.example.com. Without them and without --list, they are read
+    /// from standard input, one per line.
     targets: Vec<String>,
 
     /// A file of targets, one per line.
@@ -145,14 +147,14 @@ fn show_help() {
     }
 }
 
-fn run(arguments: &Arguments, targets: &[String]) -> Result<(), String> {
+fn run(arguments: &Arguments, specs: &[String]) -> Result<(), String> {
     if !arguments.no_banner {
         eprintln!("\n{BANNER}");
     }
     let ports = ports::parse(&arguments.ports)?;
-    let addresses = parse_targets(targets)?;
+    let targets = parse_targets(specs)?;
     let started = Instant::now();
-    let plan = plan(&addresses)?;
+    let plan = plan(&targets.addresses())?;
     let mut rate = discover::RATE;
     if let Some(max_rate) = arguments.max_rate {
         rate = rate.min(max_rate);
@@ -176,7 +178,8 @@ fn run(arguments: &Arguments, targets: &[String]) -> Result<(), String> {
     print_first_triggers(&selection.targets, &ip_found);
     report_selection(&plan, &selection);
     let sources = ip_targets.iter().map(|target| (target.address, target.source)).collect();
-    let tally = scan(selection.targets, sources, ports, arguments.max_rate, arguments.output_format())?;
+    let printer = Printer { format: arguments.output_format(), targets: &targets };
+    let tally = scan(selection.targets, sources, ports, arguments.max_rate, &printer)?;
     let mut line = format!(
         "{} hosts scanned in {:.2} s, {} open ports",
         tally.scanned,
@@ -191,12 +194,27 @@ fn run(arguments: &Arguments, targets: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_targets(specs: &[String]) -> Result<BTreeSet<Ipv4Addr>, String> {
-    let mut addresses = BTreeSet::new();
+/// The targets to scan. Host names are resolved here. A name without an IPv4 address is
+/// reported and left out, and the scan goes on with the other targets.
+fn parse_targets(specs: &[String]) -> Result<Targets, String> {
+    let mut targets = Targets::default();
     for text in specs {
-        addresses.extend(spec::parse(text)?.addresses());
+        match spec::parse(text)? {
+            Spec::Network(network) => targets.add_network(&network),
+            Spec::Name(name) => add_name(&mut targets, &name),
+        }
     }
-    Ok(addresses)
+    Ok(targets)
+}
+
+fn add_name(targets: &mut Targets, name: &str) {
+    match resolve::ipv4_addresses(name) {
+        Ok(addresses) if addresses.is_empty() => {
+            eprintln!("rustbunny: {name}: not scanned: it has no IPv4 address");
+        }
+        Ok(addresses) => targets.add_name(name, &addresses),
+        Err(error) => eprintln!("rustbunny: {name}: not scanned: {error}"),
+    }
 }
 
 fn plan(addresses: &BTreeSet<Ipv4Addr>) -> Result<Plan, String> {
@@ -265,6 +283,24 @@ fn report_selection(plan: &Plan, selection: &Selection) {
     eprintln!();
 }
 
+/// Writes open ports in the chosen format, under the addresses and names they were given by.
+struct Printer<'a> {
+    format: output::Format,
+    targets: &'a Targets,
+}
+
+impl Printer<'_> {
+    /// One line for each way the address was given: as an address, and by each of its names.
+    fn print_open_port(&self, address: Ipv4Addr, port: u16) {
+        if self.targets.is_given_as_address(address) {
+            println!("{}", output::open_port(self.format, address, None, port));
+        }
+        for name in self.targets.names(address) {
+            println!("{}", output::open_port(self.format, address, Some(name), port));
+        }
+    }
+}
+
 /// What the scan did, for the last line.
 #[derive(Default)]
 struct Tally {
@@ -282,7 +318,7 @@ fn scan(
     sources: BTreeMap<Ipv4Addr, Ipv4Addr>,
     ports: Vec<u16>,
     max_rate: Option<u32>,
-    format: output::Format,
+    printer: &Printer,
 ) -> Result<Tally, String> {
     let (sender, answers) = mpsc::channel();
     let deliver = move |received: Received| sender.send(received).is_ok();
@@ -304,10 +340,10 @@ fn scan(
         for packet in packets {
             send(&prober, packet);
         }
-        report_events(scheduler.take_events(), format, &mut tally);
+        report_events(scheduler.take_events(), printer, &mut tally);
         let wait = time_to_wait(&scheduler, limit.as_mut());
         take_answers(&mut scheduler, &answers, wait)?;
-        report_events(scheduler.take_events(), format, &mut tally);
+        report_events(scheduler.take_events(), printer, &mut tally);
     }
     Ok(tally)
 }
@@ -367,12 +403,12 @@ fn take(scheduler: &mut Scheduler, received: Received) {
 
 /// Each open port goes to standard output as one line in the chosen format as soon as its
 /// first SYN-ACK arrives.
-fn report_events(events: Vec<Event>, format: output::Format, tally: &mut Tally) {
+fn report_events(events: Vec<Event>, printer: &Printer, tally: &mut Tally) {
     for event in events {
         match event {
             Event::Open { host, port } => {
                 tally.open_ports += 1;
-                println!("{}", output::open_port(format, host, port));
+                printer.print_open_port(host, port);
             }
             Event::Finished { .. } => {
                 tally.scanned += 1;
