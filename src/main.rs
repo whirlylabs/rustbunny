@@ -3,9 +3,9 @@
 //! elsewhere; the probe a host answers becomes its first trigger. The scan sends each
 //! host's ports in batches that end with a trigger, and paces the batches on each path by
 //! whether the triggers come back. Hosts without a trigger of their own borrow one from a
-//! host on the same path. When a host is done, its open ports are printed. With --probe,
-//! rustbunny only lists the live hosts and what showed each one alive. Findings go to
-//! standard output, one per line with the host first; everything else goes to standard
+//! host on the same path. Each open port is printed when its first SYN-ACK arrives. With
+//! --probe, rustbunny only lists the live hosts and what showed each one alive. Findings go
+//! to standard output, one per line with the host first; everything else goes to standard
 //! error.
 
 use rustbunny::cli;
@@ -13,7 +13,6 @@ use rustbunny::discover::{self, arp, ip, Found, IpTarget, Plan, Timing};
 use rustbunny::probe::matcher::{Purpose, Reply};
 use rustbunny::probe::prober::{Prober, Received};
 use rustbunny::scan::ports;
-use rustbunny::scan::progress::PortState;
 use rustbunny::scan::rate_limit::RateLimit;
 use rustbunny::scan::scheduler::{self, Event, Outgoing, Packet, Scheduler, Target};
 use rustbunny::scan::selection::{self, Selection};
@@ -297,18 +296,17 @@ fn take(scheduler: &mut Scheduler, received: Received) {
     }
 }
 
-/// A host's open ports go to standard output when it is done, one "HOST PORT" per line.
+/// An open port goes to standard output as soon as its first SYN-ACK arrives, one
+/// "HOST PORT" per line.
 fn report_events(events: Vec<Event>, tally: &mut Tally) {
     for event in events {
         match event {
-            Event::Finished { host } => {
+            Event::Open { host, port } => {
+                tally.open_ports += 1;
+                println!("{host} {port}");
+            }
+            Event::Finished { .. } => {
                 tally.scanned += 1;
-                for (port, state) in host.results() {
-                    if *state == PortState::Open {
-                        tally.open_ports += 1;
-                        println!("{} {port}", host.address());
-                    }
-                }
             }
             Event::NotScanned { host } => {
                 tally.not_scanned += 1;

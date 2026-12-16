@@ -69,6 +69,8 @@ pub struct Packet {
 }
 
 pub enum Event {
+    /// The first SYN-ACK from a port: it is open.
+    Open { host: Ipv4Addr, port: u16 },
     Finished { host: Host },
     /// Neither the host nor any other host on its path has a trigger, so nothing could
     /// tell its silent ports from lost probes.
@@ -190,15 +192,19 @@ impl Scheduler {
     }
 
     /// A port of `host` answered: open (SYN-ACK) or closed (RST). It becomes a trigger of
-    /// the host and of its path.
+    /// the host and of its path. Its first SYN-ACK is reported as an open port.
     pub fn port_answered(&mut self, host: Ipv4Addr, port: u16, open: bool) {
         let Some(active) = self.active.get_mut(&host) else {
             return;
         };
+        let was_open = active.host.is_open(port);
         let state = if open { PortState::Open } else { PortState::Closed };
         let Some((trigger, quality)) = active.host.port_answered(port, state) else {
             return;
         };
+        if open && !was_open {
+            self.events.push(Event::Open { host, port });
+        }
         if self.dead_triggers.contains(&(host, trigger)) {
             return;
         }
@@ -510,6 +516,28 @@ mod tests {
             }
         }
         hosts
+    }
+
+    fn opened(events: &[Event]) -> Vec<(Ipv4Addr, u16)> {
+        let mut ports = Vec::new();
+        for event in events {
+            if let Event::Open { host, port } = event {
+                ports.push((*host, *port));
+            }
+        }
+        ports
+    }
+
+    #[test]
+    fn an_open_port_is_reported_at_its_first_syn_ack_and_only_then() {
+        let start = Instant::now();
+        let mut scheduler = scheduler(vec![target(1, found(22))], vec![1, 2], 1);
+        scheduler.send(start, usize::MAX);
+        scheduler.port_answered(ip(1), 1, true);
+        assert_eq!(opened(&scheduler.take_events()), vec![(ip(1), 1)]);
+        scheduler.port_answered(ip(1), 1, true); // the host sends its SYN-ACK again
+        scheduler.port_answered(ip(1), 2, false);
+        assert!(opened(&scheduler.take_events()).is_empty());
     }
 
     #[test]
