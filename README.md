@@ -48,10 +48,18 @@ Options:
 - `--scan-all`: also scan hosts that did not answer any probe.
 - `--probe`: only find the live hosts, and say what showed each one alive.
 - `--max-rate`: at most this many packets per second. By default there is no limit.
+- `-j, --json`: write each open port as a line of JSON such as
+  `{"ip":"192.0.2.7","port":22}`. The format matches naabu's, so tools that read naabu's
+  output can read rustbunny's.
+- `-l, --list`: read targets from a file with one target per line.
 
-Findings go to standard output, one per line with the host first: `192.0.2.7 22` for an
-open port, printed as soon as its first SYN-ACK arrives. Progress and the summary go to
-standard error, so the output can be piped into other tools.
+Without targets on the command line and without `--list`, rustbunny reads targets from
+standard input, one per line. This lets it take them from another tool, as in
+`cat targets.txt | rustbunny`. Blank lines and lines that start with `#` are skipped.
+
+As soon as a port's first SYN-ACK arrives, rustbunny prints it to standard output as a line
+such as `192.0.2.7:22`. Tools like httpx and nuclei can read this output directly. Progress
+and the summary go to standard error.
 
 ## Install
 
