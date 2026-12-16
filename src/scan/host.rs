@@ -156,6 +156,10 @@ impl Host {
         self.progress.results()
     }
 
+    pub fn is_open(&self, port: u16) -> bool {
+        self.progress.results().get(&port) == Some(&PortState::Open)
+    }
+
     pub fn cap(&self) -> usize {
         self.cap.window()
     }

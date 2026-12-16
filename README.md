@@ -50,8 +50,8 @@ Options:
 - `--max-rate`: at most this many packets per second. By default there is no limit.
 
 Findings go to standard output, one per line with the host first: `192.0.2.7 22` for an
-open port. Progress and the summary go to standard error, so the output can be piped into
-other tools.
+open port, printed as soon as its first SYN-ACK arrives. Progress and the summary go to
+standard error, so the output can be piped into other tools.
 
 ## Install
 
